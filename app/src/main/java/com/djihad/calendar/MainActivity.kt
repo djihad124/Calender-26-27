@@ -3,9 +3,14 @@ package com.djihad.calendar
 import android.app.Activity
 import android.content.Context
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.PaintDrawable
+import android.graphics.drawable.ShapeDrawable
 import android.os.Bundle
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -24,7 +29,6 @@ private class MonthTheme(val c1: Int, val c2: Int, val accent: Int)
 private class SnapScrollView(context: Context) : ScrollView(context) {
     var itemH = 0
     var count = 0
-    var onSized: ((Int) -> Unit)? = null
     private var startIndex = 0
     private var flingDir = 0
 
@@ -33,12 +37,24 @@ private class SnapScrollView(context: Context) : ScrollView(context) {
         overScrollMode = OVER_SCROLL_NEVER
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
-        onSized?.invoke(h)
+    // ارتفاع كل شهر = ثلث ارتفاع الشاشة بالضبط
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val h = MeasureSpec.getSize(heightMeasureSpec)
+        if (h > 0) {
+            val ih = h / 3
+            if (ih != itemH) {
+                itemH = ih
+                val content = getChildAt(0) as? ViewGroup
+                if (content != null) {
+                    for (i in 0 until content.childCount) {
+                        content.getChildAt(i).layoutParams.height = ih
+                    }
+                }
+            }
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
-    // نمنع الحركة الحرة بعد الرفع، ونكتفي بتسجيل الاتجاه
     override fun fling(velocityY: Int) {
         flingDir = if (velocityY > 0) 1 else -1
     }
@@ -74,13 +90,16 @@ private class SnapScrollView(context: Context) : ScrollView(context) {
 
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("marked_days", Context.MODE_PRIVATE) }
-    private val selected = mutableSetOf<String>()
+
+    // 0 = فارغ، 1 = أحمر، 2 = نصف أحمر ونصف أزرق، 3 = أزرق
+    private val states = mutableMapOf<String, Int>()
 
     private val monthNames = listOf(
         "جانفي", "فيفري", "مارس", "أفريل", "ماي", "جوان",
         "جويلية", "أوت", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"
     )
-    private val weekDays = listOf("إث", "ثل", "أر", "خم", "جم", "سب", "أح")
+    // الأحد أول الأسبوع
+    private val weekDays = listOf("الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت")
 
     private val themes = listOf(
         MonthTheme(Color.rgb(219, 234, 254), Color.rgb(191, 219, 254), Color.rgb(37, 99, 235)),   // جانفي
@@ -98,14 +117,29 @@ class MainActivity : Activity() {
     )
 
     private val red = Color.rgb(220, 45, 55)
+    private val blue = Color.rgb(29, 78, 216)
     private val dark = Color.rgb(30, 41, 59)
     private val light = Color.rgb(241, 245, 249)
     private val cellBg = Color.argb(140, 255, 255, 255)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        selected.addAll(prefs.getStringSet("days", emptySet()) ?: emptySet())
+        loadStates()
         buildScreen()
+    }
+
+    private fun loadStates() {
+        // ترحيل التحديدات القديمة (كانت حمراء فقط)
+        val old = prefs.getStringSet("days", null)
+        if (old != null) {
+            val e = prefs.edit()
+            old.forEach { e.putInt(it, 1) }
+            e.remove("days")
+            e.apply()
+        }
+        for ((k, v) in prefs.all) {
+            if (v is Int && v in 1..3) states[k] = v
+        }
     }
 
     private fun buildScreen() {
@@ -121,30 +155,6 @@ class MainActivity : Activity() {
         }
 
         val today = LocalDate.now()
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.rgb(30, 41, 59), Color.rgb(51, 65, 85))
-            )
-        }
-        header.addView(TextView(this).apply {
-            text = "تقويم 2026 و2027"
-            textSize = 22f
-            setTextColor(Color.WHITE)
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-        })
-        header.addView(TextView(this).apply {
-            text = "اليوم: ${today.dayOfMonth} ${monthNames[today.monthValue - 1]} ${today.year}"
-            textSize = 13f
-            setTextColor(Color.rgb(203, 213, 225))
-            gravity = Gravity.CENTER
-            setPadding(0, dp(3), 0, 0)
-        })
-        root.addView(header)
 
         val months = ArrayList<YearMonth>()
         val start = YearMonth.now()
@@ -161,14 +171,7 @@ class MainActivity : Activity() {
         months.forEach { content.addView(makeMonth(it, today), LinearLayout.LayoutParams(-1, dp(200))) }
         scroll.addView(content, ViewGroup.LayoutParams(-1, -2))
         scroll.count = months.size
-        scroll.onSized = { h ->
-            val itemH = h / 3
-            scroll.itemH = itemH
-            for (i in 0 until content.childCount) {
-                val v = content.getChildAt(i)
-                v.layoutParams = (v.layoutParams as LinearLayout.LayoutParams).apply { height = itemH }
-            }
-        }
+
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
     }
@@ -178,7 +181,7 @@ class MainActivity : Activity() {
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(6), dp(10), dp(8))
+            setPadding(dp(6), dp(6), dp(6), dp(8))
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 intArrayOf(theme.c1, theme.c2)
@@ -187,7 +190,7 @@ class MainActivity : Activity() {
 
         card.addView(TextView(this).apply {
             text = "${monthNames[ym.monthValue - 1]} ${ym.year}"
-            textSize = 18f
+            textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(theme.accent)
             gravity = Gravity.CENTER
@@ -203,16 +206,19 @@ class MainActivity : Activity() {
         weekDays.forEachIndexed { col, day ->
             grid.addView(TextView(this).apply {
                 text = day
-                textSize = 11f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(theme.accent)
                 gravity = Gravity.CENTER
+                maxLines = 1
+                setAutoSizeTextTypeUniformWithConfiguration(7, 12, 1, TypedValue.COMPLEX_UNIT_SP)
                 layoutParams = cellParams(0, col)
             })
         }
 
-        val offset = ym.atDay(1).dayOfWeek.value - 1 // الاثنين أولاً
-        for (day in 1..ym.lengthOfMonth()) {
+        // الأحد = 0 ... السبت = 6
+        val offset = ym.atDay(1).dayOfWeek.value % 7
+        val length = ym.lengthOfMonth()
+        for (day in 1..length) {
             val idx = offset + day - 1
             val row = 1 + idx / 7
             val col = idx % 7
@@ -227,11 +233,26 @@ class MainActivity : Activity() {
             }
             styleCell(cell, dateKey, isToday, theme.accent)
             cell.setOnClickListener {
-                if (!selected.add(dateKey)) selected.remove(dateKey)
-                prefs.edit().putStringSet("days", HashSet(selected)).apply()
+                val next = ((states[dateKey] ?: 0) + 1) % 4
+                if (next == 0) {
+                    states.remove(dateKey)
+                    prefs.edit().remove(dateKey).apply()
+                } else {
+                    states[dateKey] = next
+                    prefs.edit().putInt(dateKey, next).apply()
+                }
                 styleCell(cell, dateKey, isToday, theme.accent)
             }
             grid.addView(cell)
+        }
+
+        // صفوف فارغة لتبقى كل الأشهر بنفس حجم الخانات
+        val lastRow = 1 + (offset + length - 1) / 7
+        for (r in (lastRow + 1)..6) {
+            grid.addView(View(this).apply {
+                layoutParams = cellParams(r, 0)
+                visibility = View.INVISIBLE
+            })
         }
 
         card.addView(grid, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -253,14 +274,41 @@ class MainActivity : Activity() {
         }
 
     private fun styleCell(tv: TextView, key: String, isToday: Boolean, accent: Int) {
-        val sel = selected.contains(key)
-        tv.background = GradientDrawable().apply {
-            cornerRadius = dp(8).toFloat()
-            setColor(if (sel) red else if (isToday) Color.WHITE else cellBg)
-            if (isToday) setStroke(dp(2), accent)
+        val state = states[key] ?: 0
+        val radius = dp(8).toFloat()
+
+        tv.background = when (state) {
+            1 -> GradientDrawable().apply { cornerRadius = radius; setColor(red) }
+            3 -> GradientDrawable().apply { cornerRadius = radius; setColor(blue) }
+            2 -> PaintDrawable().apply {
+                setCornerRadius(radius)
+                shaderFactory = object : ShapeDrawable.ShaderFactory() {
+                    override fun resize(width: Int, height: Int): Shader =
+                        LinearGradient(
+                            0f, 0f, width.toFloat(), height.toFloat(),
+                            intArrayOf(red, red, blue, blue),
+                            floatArrayOf(0f, 0.5f, 0.5f, 1f),
+                            Shader.TileMode.CLAMP
+                        )
+                }
+            }
+            else -> GradientDrawable().apply {
+                cornerRadius = radius
+                setColor(if (isToday) Color.WHITE else cellBg)
+            }
         }
-        tv.setTextColor(if (sel) Color.WHITE else dark)
-        tv.typeface = if (sel || isToday) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+
+        // إطار اليوم الحالي فوق أي حالة
+        tv.foreground = if (isToday) {
+            GradientDrawable().apply {
+                cornerRadius = radius
+                setColor(Color.TRANSPARENT)
+                setStroke(dp(2), if (state == 0) accent else dark)
+            }
+        } else null
+
+        tv.setTextColor(if (state == 0) dark else Color.WHITE)
+        tv.typeface = if (state != 0 || isToday) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
